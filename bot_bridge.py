@@ -10,7 +10,7 @@ def get_env_value(env, key: str) -> str:
   val = getattr(env, key, None) if env is not None else None
   if val:
     return str(val)
-  return os.getenv(key) or ''
+  return os.getenv(key) or " "
 
 
 async def send_telegram_message(token: str, chat_id: int | str, text: str) -> None:
