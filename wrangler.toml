@@ -1,0 +1,4 @@
+name = "hopebot"
+main = "bot_bridge.py"
+compatibility_date = "2026-12-12"
+compatibility_flags = ["python_workers"]
