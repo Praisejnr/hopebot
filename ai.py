@@ -1,10 +1,6 @@
 import json
 import os
-from pathlib import Path
-from dotenv import load_dotenv
 from pyodide.http import pyfetch
-
-load_dotenv(dotenv_path=Path(__file__).resolve().parent / ".env")
 
 MODEL = "gemini-2.5-flash"
 
