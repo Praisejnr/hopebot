@@ -1,41 +1,52 @@
 import json
 import os
-from telegram import Update
-from telegram.ext import Application, MessageHandler, filters
+from pyodide.http import pyfetch
 from workers import Response, WorkerEntrypoint
 
 from ai import gemini_chatbot
 
-AI_DAILY_CAP = 10
-_ptb_app: Application | None = None
+
+def get_env_value(env, key: str) -> str:
+  val = getattr(env, key, None) if env is not None else None
+  if val:
+    return str(val)
+  return os.getenv(key) or ''
 
 
-async def get_app(token: str) -> Application:
-    global _ptb_app
-    if _ptb_app is None:
-        _ptb_app = Application.builder().token(token).build()
-        _ptb_app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
-        await _ptb_app.initialize()
-    return _ptb_app
-
-
-async def handle_message(update: Update, context):
-    user = update.effective_user
-    if not user or not update.message or not update.message.text:
-        return
-
-    reply = gemini_chatbot(update.message.text) or f"AI reply to: {update.message.text}"
-    await update.message.reply_text(reply)
+async def send_telegram_message(token: str, chat_id: int | str, text: str) -> None:
+  url = f"https://api.telegram.org/bot{token}/sendMessage"
+  await pyfetch(
+      url,
+      method="POST",
+      headers={"Content-Type": "application/json"},
+      body=json.dumps({"chat_id": chat_id, "text": text}),
+  )
 
 
 class Default(WorkerEntrypoint):
-    async def fetch(self, request):
-        if request.method != "POST":
-            return Response("OK", status=200)
 
-        token = getattr(self.env, "TELEGRAM_BOT_TOKEN", None) or os.getenv("TELEGRAM_BOT_TOKEN") or ""
-        payload = json.loads(await request.text())
-        app = await get_app(token)
-        update = Update.de_json(payload, app.bot)
-        await app.process_update(update)
-        return Response("OK", status=200)
+  async def fetch(self, request):
+    if request.method != "POST":
+      return Response("OK", status=200)
+
+    token = get_env_value(self.env, "TELEGRAM_BOT_TOKEN")
+    gemini_key = get_env_value(self.env, "GEMINI_API_KEY")
+    if gemini_key:
+      os.environ["GEMINI_API_KEY"] = gemini_key
+
+    data = json.loads(await request.text())
+    message = data.get("message") or data.get("edited_message")
+    if not message:
+      return Response("OK", status=200)
+
+    chat = message.get("chat") or {}
+    chat_id = chat.get("id")
+    text = message.get("text")
+    if not chat_id or not text:
+      return Response("OK", status=200)
+
+    reply = await gemini_chatbot(text)
+    if token:
+      await send_telegram_message(token, chat_id, reply)
+
+    return Response("OK", status=200)
