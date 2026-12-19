@@ -1,32 +1,58 @@
 import json
-import os
 from pyodide.http import pyfetch
+
 
 MODEL = "gemini-2.5-flash"
 
 
-async def gemini_chatbot(message: str) -> str:
-  api_key = os.getenv("GEMINI_API_KEY")
-  if not api_key:
-    print("Error: GEMINI_API_KEY is not set")
-    return "Sorry, my AI service is not configured right now."
+async def gemini_chatbot(message: str, api_key: str) -> str:
 
-  url = f"https://generativelanguage.googleapis.com/v1beta/models/{MODEL}:generateContent?key={api_key}"
-  body = {"contents": [{"parts": [{"text": message}]}]}
+    if not api_key:
+        return "Sorry, my AI service is not configured."
 
-  res = await pyfetch(
-      url,
-      method="POST",
-      headers={"Content-Type": "application/json"},
-      body=json.dumps(body),
-  )
+    url = (
+        f"https://generativelanguage.googleapis.com/v1beta/"
+        f"models/{MODEL}:generateContent?key={api_key}"
+    )
 
-  if res.status == 200:
-    data = await res.json()
-    answer = data["candidates"][0]["content"]["parts"][0]["text"]
-    print(f"response: {answer}")
-    return answer
+    body = {
+        "contents": [
+            {
+                "parts": [
+                    {"text": message}
+                ]
+            }
+        ]
+    }
 
-  err_text = await res.text()
-  print(f"Error ({res.status}): {err_text}")
-  return "Sorry, I couldn't generate a reply right now. Please try again."
+    response = await pyfetch(
+        url,
+        method="POST",
+        headers={
+            "Content-Type": "application/json"
+        },
+        body=json.dumps(body)
+    )
+
+    if response.status != 200:
+
+        error = await response.text()
+
+        print("Gemini API Error:", response.status, error)
+
+        return "Sorry, I couldn't generate a reply right now."
+
+    data = await response.json()
+
+    try:
+        answer = data["candidates"][0]["content"]["parts"][0]["text"]
+
+        print("Gemini Response:", answer)
+
+        return answer
+
+    except (KeyError, IndexError, TypeError):
+
+        print("Unexpected Gemini response:", data)
+
+        return "Sorry, I couldn't generate a response."

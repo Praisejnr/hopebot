@@ -1,128 +1,162 @@
-from datetime import datetime
-import sqlite3 as sq
+from datetime import datetime, timezone
 
-db = "hope_bot.db"
 
-def get_connection():
-    return sq.connect(db)
-    
-def _ensure_column(cursor, table: str, column: str, col_type: str):
-    cursor.execute(f"PRAGMA table_info({table})")
-    existing = {row[1] for row in cursor.fetchall()}
-    if column not in existing:
-        cursor.execute(f"ALTER TABLE {table} ADD COLUMN {column} {col_type}")
-    
-def init_db():
-    conn = get_connection()
-    try:
-        
-        cursor = conn.cursor()
-        cursor.execute("""
-        CREATE TABLE IF NOT EXISTS users(
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        user_id TEXT NOT NULL UNIQUE,
-        name TEXT,
-        last_checked INTEGER,
-        last_ai_ts INTEGER DEFAULT 0,
-        ai_day TEXT DEFAULT '',
-        ai_count_today INTEGER DEFAULT 0)
-        """)
-        _ensure_column(cursor,  "users", "last_ai_ts", "INTEGER DEFAULT 0"),
-        _ensure_column(cursor, "users", "ai_day",  "TEXT DEFAULT ''"),
-        _ensure_column(cursor, "users", "ai_count_today", "INTEGER DEFAULT 0")
-        print("Database created successfully.")
-    
-        conn.commit()
-    finally:
-        conn.close()
-        
+FOLLOWUP_INTERVALS = [
+    24 * 60 * 60,       # 24 hours
+    48 * 60 * 60,       # 48 hours
+    72 * 60 * 60,       # 72 hours
+    7 * 24 * 60 * 60    # 7 days
+]
+
+
+def current_timestamp():
+    return int(datetime.now(timezone.utc).timestamp())
+
+
 def current_day_key():
-        return datetime.now().strftime("%Y-%m-%d")
-        
-def check_ai_quota(user_id: str, cooldown_seconds: int, daily_cap: int):
-    conn = get_connection()
-    try:
-        cursor = conn.cursor()
-        cursor.execute(
-            "SELECT last_ai_ts, ai_day, ai_count_today FROM users WHERE user_id = ?",
-            (user_id,),
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+
+async def user_exists(db, user_id):
+    result = await db.prepare("""
+        SELECT 1 FROM users WHERE user_id = ? LIMIT 1
+    """).bind(str(user_id)).first()
+
+    return result is not None
+
+
+async def save_or_update_user(db, user_id, name, last_checked):
+
+    next_followup = last_checked + FOLLOWUP_INTERVALS[0]
+
+    await db.prepare("""
+        INSERT INTO users (
+            user_id,
+            name,
+            last_checked,
+            followup_count,
+            next_followup,
+            followup_status
         )
-        row = cursor.fetchone()
-        if not row:
-            return False, "not_registered"
+        VALUES (?, ?, ?, 0, ?, 'active')
 
-        last_ai_ts, ai_day, ai_count_today = row
-        last_ai_ts = last_ai_ts or 0
-        ai_day = ai_day or ""
-        ai_count_today = ai_count_today or 0
-        today = current_day_key()
-
-        if ai_day != today:
-            ai_count_today = 0
-
-        if ai_count_today >= daily_cap:
-            return False, "daily_cap"
-
-        elapsed = int(datetime.now().timestamp()) - last_ai_ts
-        if elapsed < cooldown_seconds:
-            return False, f"cooldown:{cooldown_seconds - elapsed}"
-
-        return True, "ok"
-    finally:
-        conn.close()
-            
-def record_ai_usage(user_id: str):
-        new_ts = int(datetime.now().timestamp())
-        today = current_day_key()
-        conn = get_connection()
-        try:
-            cursor = conn.cursor()
-            cursor.execute ("SELECT ai_day, ai_count_today FROM users WHERE user_id = ?", (user_id, ))
-            row = cursor.fetchone()
-            if not row:
-                return
-            ai_day, ai_count_today = row
-            next_count = 1 if ai_day != today else (ai_count_today or 0) + 1
-            cursor.execute("""
-            UPDATE users SET last_ai_ts = ?, ai_day = ?, ai_count_today = ? WHERE user_id = ?
-            """, (new_ts,  today,next_count,  user_id), )
-            conn.commit()
-        finally:
-            conn.close()
-        
-def user_exists(user_id: str):
-    conn = get_connection()
-    try:
-        cursor = conn.cursor()
-        cursor.execute("SELECT 1 FROM users WHERE user_id = ? LIMIT 1", (user_id,))
-        return cursor.fetchone() is not None
-    finally:
-        conn.close()
-    
-def save_or_update_user(user_id: str, name: str | None, last_checked: int):
-    is_new = not user_exists(user_id)
-    conn = get_connection()
-    try:
-        cursor = conn.cursor()
-        cursor.execute("""
-        INSERT INTO users(user_id, name, last_checked) VALUES (?,?,?)
         ON CONFLICT(user_id) DO UPDATE SET
-        name = excluded.name,
-        last_checked = excluded.last_checked
-        """,
-        (user_id, name, last_checked))
-        conn.commit()
-    finally:
-        conn.close()
-    
-def get_due_users(cutoff_timestamp: int):
-    conn = get_connection()
-    try:
-        cursor = conn.cursor()
-        cursor.execute("""
-        SELECT user_id, name, last_checked FROM users WHERE last_checked IS NULL or last_checked <= ?
-        """,
-        (cutoff_timestamp, ),)
-        return cursor.fetchall()
-    finally:
-        conn.close()
+            name = excluded.name,
+            last_checked = excluded.last_checked,
+            followup_count = 0,
+            next_followup = excluded.next_followup,
+            followup_status = 'active'
+    """).bind(
+        str(user_id),
+        name,
+        last_checked,
+        next_followup
+    ).run()
+
+
+async def check_ai_quota(db, user_id, cooldown_seconds, daily_cap):
+
+    row = await db.prepare("""
+        SELECT last_ai_ts, ai_day, ai_count_today
+        FROM users WHERE user_id = ?
+    """).bind(str(user_id)).first()
+
+    if not row:
+        return False, "not_registered"
+
+    last_ai_ts = row.get("last_ai_ts") or 0
+    ai_day = row.get("ai_day") or ""
+    ai_count_today = row.get("ai_count_today") or 0
+
+    today = current_day_key()
+
+    if ai_day != today:
+        ai_count_today = 0
+
+    if ai_count_today >= daily_cap:
+        return False, "daily_cap"
+
+    elapsed = current_timestamp() - last_ai_ts
+
+    if elapsed < cooldown_seconds:
+        return False, f"cooldown:{cooldown_seconds - elapsed}"
+
+    return True, "ok"
+
+
+async def record_ai_usage(db, user_id):
+
+    now = current_timestamp()
+    today = current_day_key()
+
+    await db.prepare("""
+        UPDATE users
+        SET
+            last_ai_ts = ?,
+            ai_day = ?,
+            ai_count_today = CASE
+                WHEN ai_day = ? THEN ai_count_today + 1
+                ELSE 1
+            END
+        WHERE user_id = ?
+    """).bind(
+        now,
+        today,
+        today,
+        str(user_id)
+    ).run()
+
+
+async def get_due_users(db, now):
+
+    result = await db.prepare("""
+        SELECT
+            user_id,
+            name,
+            last_checked,
+            followup_count,
+            next_followup
+        FROM users
+        WHERE followup_status = 'active'
+        AND next_followup IS NOT NULL
+        AND next_followup <= ?
+        AND followup_count < 4
+    """).bind(now).all()
+
+    return result.results
+
+
+async def record_followup_sent(db, user_id, current_count, next_timestamp):
+
+    new_count = current_count + 1
+
+    if new_count >= 4:
+
+        await db.prepare("""
+            UPDATE users
+            SET
+                followup_count = 4,
+                next_followup = NULL,
+                followup_status = 'paused'
+            WHERE user_id = ?
+            AND followup_count = ?
+        """).bind(
+            str(user_id),
+            current_count
+        ).run()
+
+    else:
+
+        await db.prepare("""
+            UPDATE users
+            SET
+                followup_count = ?,
+                next_followup = ?
+            WHERE user_id = ?
+            AND followup_count = ?
+        """).bind(
+            new_count,
+            next_timestamp,
+            str(user_id),
+            current_count
+        ).run()

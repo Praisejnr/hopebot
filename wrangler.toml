@@ -1,4 +1,13 @@
 name = "hopebot"
 main = "bot_bridge.py"
-compatibility_date = "2026-04-01"
-compatibility_flags = ["python_workers", "disable_python_external_sdk"]
+
+compatibility_date = "2026-12-19"
+compatibility_flags = ["python_workers"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "hopebot-db"
+database_id = "c091a0aa-ffb9-49f2-8b32-516333abcbb4"
+
+[triggers]
+crons = ["* * * * *"]
